@@ -173,6 +173,22 @@ On the current `shein-tracker.duckdns.org` VPS, opening the browser URL first
 shows HTTP Basic Auth (`admin` plus the private `SHEIN_VNC_PASSWORD` value),
 then the noVNC password prompt. Keep the password out of the URL query string.
 
+Both prompts must use the same password. The scraper container keeps them in
+sync by writing the Basic Auth file at `.runtime/shein_vnc_passwd` (override
+with `SHEIN_VNC_BASIC_AUTH_HOST_FILE`), so the outer Nginx `/vnc/` and
+`/websockify` routes must read that exact file:
+
+```nginx
+auth_basic "SHEIN Remote VPS Browser";
+auth_basic_user_file /var/www/shein/.runtime/shein_vnc_passwd;
+```
+
+Note that after the first start the VNC password is saved in the
+`shein_vnc_data` volume, and later password changes come from the app's
+settings page. Changing `SHEIN_VNC_PASSWORD` in `.env` afterwards has no effect
+unless that volume is removed. If the remote browser rejects your password,
+use the one most recently set in the app.
+
 After the browser URL works from the phone, set the same public URL in `.env`:
 
 ```env

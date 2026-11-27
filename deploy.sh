@@ -39,6 +39,18 @@ if [ "${1:-}" = "--docker" ] || [ "${DEPLOY_MODE:-}" = "docker" ]; then
   echo "[2/6] Building and updating Docker services..."
   docker compose pull || true
   docker compose build --no-cache
+  # The scraper bind-mounts this file as the noVNC Basic Auth login. If it is
+  # missing, Docker creates a directory instead and password sync breaks.
+  vnc_auth_file="${SHEIN_VNC_BASIC_AUTH_HOST_FILE:-./.runtime/shein_vnc_passwd}"
+  if [ -d "$vnc_auth_file" ] && [ -z "$(ls -A "$vnc_auth_file")" ]; then
+    rmdir "$vnc_auth_file"
+  fi
+  if [ -d "$vnc_auth_file" ]; then
+    echo "Error: $vnc_auth_file is a non-empty directory; it must be a file."
+    exit 1
+  fi
+  mkdir -p "$(dirname "$vnc_auth_file")"
+  touch "$vnc_auth_file"
   echo "[3/6] Starting containers..."
   docker compose up -d --remove-orphans
   echo "[4/6] Waiting for services to become healthy..."

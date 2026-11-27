@@ -15,6 +15,40 @@ if [[ "${SHEIN_ENABLE_REMOTE_BROWSER:-1}" == "1" || "${SHEIN_ENABLE_REMOTE_BROWS
     echo "[ENTRYPOINT] SHEIN_VNC_PASSWORD must be a real password of at least 8 characters when the remote browser is enabled." >&2
     exit 1
   fi
+
+  # Keep the proxy's Basic Auth login on the same password as x11vnc. The
+  # saved VNC password is the source of truth, so a password changed in the
+  # app (or an older Basic Auth file) can never leave the two logins apart.
+  basic_auth_file="${SHEIN_VNC_BASIC_AUTH_FILE:-/run/vnc-auth/.htpasswd}"
+  if [[ -d "$basic_auth_file" ]]; then
+    echo "[ENTRYPOINT] WARNING: ${basic_auth_file} is a directory, so the noVNC Basic Auth login cannot be kept in sync." >&2
+    echo "[ENTRYPOINT] WARNING: On the host run: rm -rf .runtime/shein_vnc_passwd && touch .runtime/shein_vnc_passwd, then recreate this container." >&2
+  else
+    auth_user="admin"
+    auth_hash=""
+    if [[ -s "$basic_auth_file" ]]; then
+      auth_line="$(head -n 1 "$basic_auth_file")"
+      auth_user="${auth_line%%:*}"
+      auth_hash="${auth_line#*:}"
+      [[ -n "$auth_user" ]] || auth_user="admin"
+    fi
+    auth_ok=0
+    if [[ "$auth_hash" == '$apr1$'* ]]; then
+      auth_salt="$(cut -d'$' -f3 <<<"$auth_hash")"
+      if [[ "$(printf '%s\n' "$vnc_password" | openssl passwd -apr1 -salt "$auth_salt" -stdin)" == "$auth_hash" ]]; then
+        auth_ok=1
+      fi
+    fi
+    if [[ "$auth_ok" -ne 1 ]]; then
+      new_hash="$(printf '%s\n' "$vnc_password" | openssl passwd -apr1 -stdin)"
+      # Write in place: a single-file bind mount cannot be replaced by rename.
+      printf '%s:%s\n' "$auth_user" "$new_hash" > "$basic_auth_file"
+      chmod 640 "$basic_auth_file" || true
+      chown 0:33 "$basic_auth_file" 2>/dev/null || true
+      echo "[ENTRYPOINT] Synced noVNC Basic Auth login (${auth_user}) with the VNC password."
+    fi
+  fi
+
   display_number="${DISPLAY:-:99}"
   screen_size="${SHEIN_SCREEN_SIZE:-1280x800x24}"
   disp_id="${display_number#:}"

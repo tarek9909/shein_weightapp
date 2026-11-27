@@ -140,18 +140,73 @@ def get_vnc_username() -> str:
         return "admin"
 
 
+def _check_writable_file(path: Path, label: str) -> None:
+    """Fail before changing anything when a credential file cannot be written.
+
+    Docker creates a missing single-file bind mount source as a directory, so a
+    directory here means the host file was never created.
+    """
+    if path.is_dir():
+        raise RuntimeError(
+            f"{label} {path} is a directory. Create it as an empty file on the host "
+            "(for example `rm -rf .runtime/shein_vnc_passwd && touch .runtime/shein_vnc_passwd`) "
+            "and recreate the scraper container."
+        )
+    if not path.parent.is_dir():
+        path.parent.mkdir(parents=True, exist_ok=True)
+    if not os.access(path.parent, os.W_OK) and not (path.exists() and os.access(path, os.W_OK)):
+        raise RuntimeError(f"{label} {path} is not writable")
+
+
+def _read_optional(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _restore(path: Path, previous: bytes | None, mode: int) -> None:
+    try:
+        if previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(previous)
+            os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def update_vnc_credentials(username: str, password: str) -> str:
+    """Update the noVNC Basic Auth login and the x11vnc password together.
+
+    Either both passwords change or neither does, so the proxy login and the
+    viewer password can never drift apart.
+    """
     clean_username, clean_password = _validate_credentials(username, password)
     with _VNC_LOCK:
+        _check_writable_file(VNC_BASIC_AUTH_FILE, "VNC HTTP authentication file")
+        _check_writable_file(VNC_PASSWORD_FILE, "VNC password file")
+        _check_writable_file(VNC_RUNTIME_PASSWORD_FILE, "x11vnc password file")
         auth_hash = _apr1_hash(clean_password)
-        _write_file(VNC_PASSWORD_FILE, clean_password, 0o600)
-        _store_x11vnc_password(clean_password)
-        _write_file(
-            VNC_BASIC_AUTH_FILE,
-            f"{clean_username}:{auth_hash}\n",
-            0o640,
-            group=33,
-        )
+
+        backups = [
+            (VNC_BASIC_AUTH_FILE, _read_optional(VNC_BASIC_AUTH_FILE), 0o640),
+            (VNC_PASSWORD_FILE, _read_optional(VNC_PASSWORD_FILE), 0o600),
+            (VNC_RUNTIME_PASSWORD_FILE, _read_optional(VNC_RUNTIME_PASSWORD_FILE), 0o600),
+        ]
+        try:
+            _write_file(
+                VNC_BASIC_AUTH_FILE,
+                f"{clean_username}:{auth_hash}\n",
+                0o640,
+                group=33,
+            )
+            _store_x11vnc_password(clean_password)
+            _write_file(VNC_PASSWORD_FILE, clean_password, 0o600)
+        except Exception:
+            for path, previous, mode in backups:
+                _restore(path, previous, mode)
+            raise
         _stop_existing_x11vnc()
         _start_x11vnc()
     return clean_username
